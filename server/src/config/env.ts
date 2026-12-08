@@ -1,16 +1,22 @@
 import { z } from 'zod';
 
+const URL_HELP =
+  'is not a valid connection URL. If the password contains / # ? @ % or spaces, URL-encode it, ' +
+  'or generate database passwords with: openssl rand -hex 32';
+const connectionUrl = (name: string) =>
+  z.string().min(1, `${name} is required`).refine((v) => URL.canParse(v), `${name} ${URL_HELP}`);
+
 /** Environment is validated once at boot; the process refuses to start on bad config. */
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().default(4000),
   /** Runtime connection: a role with data access only (see docs/SECURITY.md). */
-  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  DATABASE_URL: connectionUrl('DATABASE_URL'),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).default(10),
   JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
-  /** Optional separate connection that owns the schema and runs migrations. */
-  MIGRATIONS_DATABASE_URL: z.string().optional(),
+  /** Optional separate connection that owns the schema and runs migrations. Empty means "not set". */
+  MIGRATIONS_DATABASE_URL: z.preprocess((v) => (v === '' ? undefined : v), connectionUrl('MIGRATIONS_DATABASE_URL').optional()),
   /** 32 random bytes, base64 — encrypts 2FA secrets. Required in production. */
   DATA_ENCRYPTION_KEY: z
     .string()

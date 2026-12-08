@@ -58,7 +58,8 @@ production). The container runs the app as the unprivileged `node` user.
 
 ### Secrets
 
-* Generate every password and key with `openssl rand -base64 32` (48 for `JWT_ACCESS_SECRET`) and keep them only
+* Generate the database passwords with `openssl rand -hex 32` (they go inside connection URLs, where `/`, `#`, `?`
+  or `@` would break them) and the keys with `openssl rand -base64 32` (48 for `JWT_ACCESS_SECRET`) and keep them only
   in the server's `.env` (mode `600`) or your secrets manager. `.env` is git-ignored; never commit it, paste it
   into chat or email it.
 * Keep a copy of `BACKUP_ENCRYPTION_KEY` **off the server** (e.g. printed and locked in the safe, or in the owner's
@@ -96,14 +97,20 @@ secret is found. `.gitleaksignore` may only list reviewed false positives (never
   storage; the key must not be stored with them.
 * **Restore** (test this every few months on a spare machine):
   ```bash
-  # 1. Decrypt (needs only the key)
+  # 1. Decrypt inside the storage volume (needs only the key; a tampered or wrong-key file is refused)
   BACKUP_ENCRYPTION_KEY='<key>' docker compose run --rm app node dist/backup-decrypt.js /data/backups/dawa-YYYYMMDD-HHMMSS.dump.enc /data/restore.dump
-  # 2. Stop the app, restore into the database as the schema owner, start again
+  # 2. Stop the app, copy the file out of the volume, restore it as the schema owner, start again
   docker compose stop app
+  docker compose cp app:/data/restore.dump ./restore.dump
   docker compose exec -T db pg_restore --clean --if-exists --no-owner -U dawa_owner -d dawa < restore.dump
   docker compose start app      # migrations and permission grants run again at start-up
-  # 3. Delete the decrypted file
+  # 3. Delete both unencrypted copies
+  rm restore.dump
+  docker compose run --rm --no-deps app rm /data/restore.dump
   ```
+  To restore from the off-server copy (or on a replacement server), decrypt straight from that file in step 1
+  and carry on with step 2:
+  `BACKUP_ENCRYPTION_KEY='<key>' docker compose run --rm --user root -v /path/to/dawa-….dump.enc:/restore.enc:ro app node dist/backup-decrypt.js /restore.enc /data/restore.dump`
   Unencrypted backups (`.dump`) skip step 1. Without Docker: `node dist/backup-decrypt.js …` and
   `pg_restore --clean --if-exists --no-owner -d "$MIGRATIONS_DATABASE_URL" restore.dump`.
 
@@ -131,6 +138,7 @@ Do not treat an installation as production-ready until every item has been check
 - [ ] HTTPS works from every till (no browser warning); HTTP redirects to HTTPS.
 - [ ] Super Admin and managers have 2FA on, and *Require two-factor authentication for administrators* is on.
 - [ ] Demo data is not loaded; the first admin was created with `create-admin`; demo passwords are not in use.
+  (`create-admin` refuses once an active Super Admin exists; `--recovery` is for a full lockout and is audited.)
 - [ ] Each staff member has their own account with the least-privileged role that fits their job.
 - [ ] Automatic daily backup is on; `BACKUP_ENCRYPTION_KEY` and `BACKUP_COPY_DIR` are set; the backup key is stored off the server; a **test restore** has been done.
 - [ ] Database port is not reachable from the network; the app uses `dawa_app`, not the superuser.

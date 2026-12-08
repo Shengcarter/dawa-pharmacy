@@ -122,6 +122,9 @@ as a data-only database role, stores uploads and backups in the `storage` volume
 
 To create the admin without prompts (e.g. from a provisioning script), pass the details as variables:
 `docker compose exec -e ADMIN_NAME='…' -e ADMIN_EMAIL='…' -e ADMIN_PASSWORD='…' app node dist/create-admin.js`.
+`create-admin` only works while there is no active Super Admin: after that, add staff in the app under **Users**.
+If every Super Admin is locked out, run it with `--recovery` (`… node dist/create-admin.js --recovery`). Each account
+it creates is recorded in the audit log.
 
 ### Without Docker
 

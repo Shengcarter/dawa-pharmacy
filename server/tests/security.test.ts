@@ -1,10 +1,10 @@
 import net from 'node:net';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import { authenticator } from 'otplib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app, PASSWORD, prepare, userWithRole, type Client } from './helpers';
 import { pool } from '../src/db/pool';
 import { invalidateSettingsCache } from '../src/modules/settings/service';
@@ -279,6 +279,8 @@ describe('security controls', () => {
       tampered[5000] ^= 0xff;
       writeFileSync(path.join(dir, 't.enc'), tampered);
       await expect(decryptFile(path.join(dir, 't.enc'), path.join(dir, 'y'), key)).rejects.toThrow();
+      // Failed attempts leave nothing behind: no unverified plaintext, no partial file.
+      expect(readdirSync(dir).sort()).toEqual(['b.enc', 'b.out', 't.enc']);
     });
   });
 
@@ -321,6 +323,40 @@ describe('security controls', () => {
       await new Promise((r) => setTimeout(r, 100));
       const log = await pool.query(`SELECT summary FROM audit_logs WHERE action = 'export' AND user_id = $1`, [admin.userId]);
       expect(log.rows[0]?.summary).toMatch(/exported \d+ rows? to sales\.csv/);
+    });
+  });
+
+  describe('configuration', () => {
+    /** Loads config/env afresh with extra variables; the module exits the process on bad config. */
+    async function loadEnv(vars: Record<string, string>) {
+      const saved = { ...process.env };
+      Object.assign(process.env, vars);
+      const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+        throw new Error(`exit ${code}`);
+      }) as never);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.resetModules();
+      try {
+        return { env: (await import('../src/config/env')).env, logged: '' };
+      } catch (err) {
+        return { error: (err as Error).message, logged: logged.mock.calls.flat().join('\n') };
+      } finally {
+        process.env = saved;
+        exit.mockRestore();
+        logged.mockRestore();
+      }
+    }
+
+    it('treats an empty MIGRATIONS_DATABASE_URL (as in server/.env.example) as not set', async () => {
+      const r = await loadEnv({ MIGRATIONS_DATABASE_URL: '' });
+      expect(r.error).toBeUndefined();
+      expect(r.env?.MIGRATIONS_DATABASE_URL).toBeUndefined();
+    });
+
+    it('refuses to start with a connection URL that cannot be parsed, and says how to fix it', async () => {
+      const r = await loadEnv({ DATABASE_URL: 'postgres://dawa_app:ab/cd@db:5432/dawa' });
+      expect(r.error).toBe('exit 1');
+      expect(r.logged).toContain('openssl rand -hex 32');
     });
   });
 });

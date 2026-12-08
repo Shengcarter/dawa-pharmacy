@@ -30,14 +30,29 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     restart: unless-stopped
-    env_file: .env
+    # Listed one by one on purpose: an env_file would also hand the app the database
+    # superuser password, so a compromised app could take over the whole database.
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://dawa_app:${DATABASE_APP_PASSWORD}@db:5432/dawa
       MIGRATIONS_DATABASE_URL: postgres://dawa_owner:${DATABASE_OWNER_PASSWORD}@db:5432/dawa
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?Set DATA_ENCRYPTION_KEY in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
+      APP_URL: ${APP_URL:?Set APP_URL in .env}
       COOKIE_SECURE: 'true'
       TRUST_PROXY: '1'
       BACKUP_COPY_DIR: /backup-copy
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
+      ALERTS_INTERVAL_MINUTES: ${ALERTS_INTERVAL_MINUTES:-30}
     volumes:
       - storage:/data
       # A different disk, NAS share or synced folder on the host (BACKUP_COPY_HOST_DIR).

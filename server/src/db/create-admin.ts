@@ -1,18 +1,35 @@
 import { createInterface } from 'node:readline';
 import { passwordRules } from '@dawa/shared';
-import { pool } from './pool';
+import { pool, withTransaction } from './pool';
 import { runMigrations } from './migrate';
 import { syncSystemData } from './bootstrap';
 import { hashPassword } from '../modules/auth/service';
+import { audit } from '../lib/audit';
 
 /**
  * Creates the first Super Admin for a fresh production install:
  *   npm run create-admin -w server
  * Reads ADMIN_NAME / ADMIN_EMAIL / ADMIN_PASSWORD from the environment, or asks.
+ *
+ * Once an active Super Admin exists, further users are added in the app (Users),
+ * where it is permission-checked and audited. If every Super Admin is locked out,
+ * run it again with --recovery. Every account it creates is written to the audit log.
  */
 async function main() {
   await runMigrations();
   await syncSystemData();
+  const recovery = process.argv.includes('--recovery');
+  const existing = await pool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
+     WHERE r.code = 'super_admin' AND u.status = 'active'`,
+  );
+  const admins = existing.rows[0].n;
+  if (admins > 0 && !recovery) {
+    throw new Error(
+      `There is already an active Super Admin (${admins}). Add staff in the app under Users instead.\n` +
+        'If every Super Admin is locked out, run this again with --recovery (it is recorded in the audit log).',
+    );
+  }
   const ask = prompter();
   const name = process.env.ADMIN_NAME || (await ask('Full name: '));
   const email = (process.env.ADMIN_EMAIL || (await ask('Email: '))).trim().toLowerCase();
@@ -20,14 +37,23 @@ async function main() {
   ask.close();
   const check = passwordRules.safeParse(password);
   if (!check.success) throw new Error(check.error.issues[0].message);
-  const branch = await pool.query(`SELECT id FROM branches WHERE code = 'MAIN'`);
-  const { rows } = await pool.query(
-    `INSERT INTO users (branch_id, full_name, email, password_hash, job_title) VALUES ($1,$2,$3,$4,'Administrator')
-     ON CONFLICT (lower(email)) DO NOTHING RETURNING id`,
-    [branch.rows[0].id, name, email, await hashPassword(password)],
-  );
-  if (!rows[0]) throw new Error(`A user with email ${email} already exists.`);
-  await pool.query(`INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE code = 'super_admin'`, [rows[0].id]);
+  const hash = await hashPassword(password);
+  await withTransaction(async (tx) => {
+    const branch = await tx.query(`SELECT id FROM branches WHERE code = 'MAIN'`);
+    const { rows } = await tx.query(
+      `INSERT INTO users (branch_id, full_name, email, password_hash, job_title) VALUES ($1,$2,$3,$4,'Administrator')
+       ON CONFLICT (lower(email)) DO NOTHING RETURNING id`,
+      [branch.rows[0].id, name, email, hash],
+    );
+    if (!rows[0]) throw new Error(`A user with email ${email} already exists.`);
+    await tx.query(`INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE code = 'super_admin'`, [rows[0].id]);
+    const how = recovery ? 'lockout recovery' : 'first-time setup';
+    await audit(tx, null, {
+      action: 'create', module: 'users', entityType: 'user', entityId: rows[0].id,
+      summary: `Super Admin ${name} (${email}) created on the server with create-admin (${how})`,
+      newValues: { fullName: name, email, roles: ['super_admin'], via: 'create-admin', recovery },
+    });
+  });
   console.log(`Super Admin ${email} created.`);
 }
 
